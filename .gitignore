@@ -10,3 +10,5 @@ next-env.d.ts
 .DS_Store
 # Local AI tooling cache (skill registry); regenerated per machine
 .atl/
+# Supabase CLI link metadata (project reference), local to each developer
+supabase/.temp/
