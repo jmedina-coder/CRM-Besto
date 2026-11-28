@@ -2,12 +2,15 @@ import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import postgres from "postgres";
-import type { Lead, SalesUserId } from "../app/model";
+import type { CrmUser, Lead, SalesUserId } from "../app/model";
 import { sslOptions } from "./db-tls";
 
 export type StoredLead = Lead & { creationFingerprint?: string };
+// A user row including the secret. It never leaves the server: routes expose CrmUser only.
+export type StoredUser = CrmUser & { passwordHash: string; active: boolean };
+export type UserProfile = CrmUser & { active: boolean };
 
-type Store = {
+export type Store = {
   list(assignee: SalesUserId | null): Promise<StoredLead[]>;
   listPage(assignee: SalesUserId | null, after: string, limit: number): Promise<StoredLead[]>;
   get(id: string, assignee: SalesUserId | null): Promise<StoredLead | undefined>;
@@ -23,7 +26,25 @@ type Store = {
   hasSession(nonce: string, userId: SalesUserId, nowSeconds: number): Promise<boolean>;
   deleteSession(nonce: string): Promise<void>;
   purgeExpired(nowMilliseconds: number): Promise<void>;
+  getUser(id: string): Promise<StoredUser | undefined>;
+  // Active users only, without secrets.
+  listUsers(): Promise<CrmUser[]>;
+  // Creates or updates a profile. Without a passwordHash only an existing user can be
+  // updated (returns false otherwise). A new password or a deactivation also revokes the
+  // user's server-side sessions, so a later reactivation cannot revive an old cookie.
+  upsertUser(user: UserProfile, passwordHash?: string): Promise<boolean>;
 };
+
+type UserRow = { id: string; name: string; role: string; password_hash: string; active: unknown };
+function storedUser(row: UserRow): StoredUser {
+  return {
+    id: row.id,
+    name: row.name,
+    role: row.role === "manager" ? "manager" : "seller",
+    passwordHash: row.password_hash,
+    active: Boolean(row.active),
+  };
+}
 
 async function postgresStore(url: string): Promise<Store> {
   const ssl = sslOptions(url, process.env);
@@ -68,12 +89,24 @@ async function postgresStore(url: string): Promise<Store> {
         expires_at BIGINT NOT NULL
       )
     `;
+    await tx`
+      CREATE TABLE IF NOT EXISTS besto_users (
+        id TEXT PRIMARY KEY CHECK (id <> '' AND id = lower(id)),
+        name TEXT NOT NULL CHECK (name <> ''),
+        role TEXT NOT NULL CHECK (role IN ('manager', 'seller')),
+        password_hash TEXT NOT NULL CHECK (password_hash ~ '^scrypt:[a-f0-9]{32}:[a-f0-9]{64}$'),
+        active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    `;
     await tx`CREATE INDEX IF NOT EXISTS besto_leads_assignee_id ON besto_leads (assignee, id)`;
     await tx`CREATE INDEX IF NOT EXISTS besto_login_attempts_expiry ON besto_login_attempts (expires_at)`;
     await tx`CREATE INDEX IF NOT EXISTS besto_sessions_expiry ON besto_sessions (expires_at)`;
     await tx`ALTER TABLE besto_leads ENABLE ROW LEVEL SECURITY`;
     await tx`ALTER TABLE besto_login_attempts ENABLE ROW LEVEL SECURITY`;
     await tx`ALTER TABLE besto_sessions ENABLE ROW LEVEL SECURITY`;
+    await tx`ALTER TABLE besto_users ENABLE ROW LEVEL SECURITY`;
   });
 
   return {
@@ -186,6 +219,37 @@ async function postgresStore(url: string): Promise<Store> {
       await sql`DELETE FROM besto_sessions WHERE expires_at <= ${Math.floor(nowMilliseconds / 1_000)}`;
       await sql`DELETE FROM besto_login_attempts WHERE expires_at <= ${nowMilliseconds}`;
     },
+    async getUser(id) {
+      const [row] = await sql`
+        SELECT id, name, role, password_hash, active FROM besto_users WHERE id = ${id}
+      `;
+      return row ? storedUser(row as unknown as UserRow) : undefined;
+    },
+    async listUsers() {
+      const rows = await sql`
+        SELECT id, name, role FROM besto_users WHERE active ORDER BY lower(name), id
+      `;
+      return rows.map((row) => ({ id: row.id, name: row.name, role: row.role }) as CrmUser);
+    },
+    async upsertUser(user, passwordHash) {
+      const now = new Date().toISOString();
+      const rows = passwordHash ? await sql`
+        INSERT INTO besto_users (id, name, role, password_hash, active, created_at, updated_at)
+        VALUES (${user.id}, ${user.name}, ${user.role}, ${passwordHash}, ${user.active}, ${now}, ${now})
+        ON CONFLICT (id) DO UPDATE SET
+          name = excluded.name, role = excluded.role, password_hash = excluded.password_hash,
+          active = excluded.active, updated_at = excluded.updated_at
+        RETURNING id
+      ` : await sql`
+        UPDATE besto_users SET name = ${user.name}, role = ${user.role}, active = ${user.active},
+          updated_at = ${now}
+        WHERE id = ${user.id}
+        RETURNING id
+      `;
+      if (rows.length !== 1) return false;
+      if (passwordHash || !user.active) await sql`DELETE FROM besto_sessions WHERE user_id = ${user.id}`;
+      return true;
+    },
   };
 }
 
@@ -213,6 +277,15 @@ function localStore(): Store {
       nonce TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
       expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS besto_users (
+      id TEXT PRIMARY KEY CHECK (id <> '' AND id = lower(id)),
+      name TEXT NOT NULL CHECK (name <> ''),
+      role TEXT NOT NULL CHECK (role IN ('manager', 'seller')),
+      password_hash TEXT NOT NULL CHECK (password_hash LIKE 'scrypt:%' AND length(password_hash) = 104),
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS besto_leads_assignee_id ON besto_leads (assignee, id);
     CREATE INDEX IF NOT EXISTS besto_login_attempts_expiry ON besto_login_attempts (expires_at);
@@ -250,6 +323,17 @@ function localStore(): Store {
   const deleteSession = db.prepare("DELETE FROM besto_sessions WHERE nonce = ?");
   const purgeSessions = db.prepare("DELETE FROM besto_sessions WHERE expires_at <= ?");
   const purgeAttempts = db.prepare("DELETE FROM besto_login_attempts WHERE expires_at <= ?");
+  const getUser = db.prepare("SELECT id, name, role, password_hash, active FROM besto_users WHERE id = ?");
+  const listUsers = db.prepare("SELECT id, name, role FROM besto_users WHERE active ORDER BY lower(name), id");
+  const insertUser = db.prepare(`
+    INSERT INTO besto_users (id, name, role, password_hash, active, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (id) DO UPDATE SET
+      name = excluded.name, role = excluded.role, password_hash = excluded.password_hash,
+      active = excluded.active, updated_at = excluded.updated_at
+  `);
+  const updateUser = db.prepare("UPDATE besto_users SET name = ?, role = ?, active = ?, updated_at = ? WHERE id = ?");
+  const deleteUserSessions = db.prepare("DELETE FROM besto_sessions WHERE user_id = ?");
   function insertLead(lead: StoredLead) {
     return insert.run(lead.id, lead.revision, lead.assignee, JSON.stringify(lead), lead.updatedAt).changes === 1;
   }
@@ -307,6 +391,23 @@ function localStore(): Store {
     async purgeExpired(nowMilliseconds) {
       purgeSessions.run(Math.floor(nowMilliseconds / 1_000));
       purgeAttempts.run(nowMilliseconds);
+    },
+    async getUser(id) {
+      const row = getUser.get(id) as UserRow | undefined;
+      return row ? storedUser(row) : undefined;
+    },
+    async listUsers() {
+      return listUsers.all().map((row) => ({ id: row.id, name: row.name, role: row.role }) as CrmUser);
+    },
+    async upsertUser(user, passwordHash) {
+      const now = new Date().toISOString();
+      const active = user.active ? 1 : 0;
+      const changes = passwordHash
+        ? insertUser.run(user.id, user.name, user.role, passwordHash, active, now, now).changes
+        : updateUser.run(user.name, user.role, active, now, user.id).changes;
+      if (changes !== 1) return false;
+      if (passwordHash || !user.active) deleteUserSessions.run(user.id);
+      return true;
     },
   };
 }

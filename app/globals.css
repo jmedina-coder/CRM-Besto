@@ -81,8 +81,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .sidebar-footer .icon-button { color: #c5cfc4; }
 .sidebar-footer .icon-button:hover { color: #fff; background: #39433b; }
 .avatar { display: inline-grid; place-items: center; width: 1.48rem; height: 1.48rem; background: #f6e3d8; color: #8e411e; border-radius: 50%; font-weight: 720; flex: 0 0 auto; font-size: .65rem; }
-.avatar.pelos { color: #4e3b87; background: #ebe5f9; }
-.avatar.alejandra { color: #19624e; background: #dcf0e8; }
+.avatar.slot-1 { color: #4e3b87; background: #ebe5f9; }
+.avatar.slot-2 { color: #19624e; background: #dcf0e8; }
+.avatar.slot-3 { color: #1f518f; background: #deebfa; }
+.avatar.slot-4 { color: #7a5a0c; background: #f8edcc; }
+.avatar.slot-5 { color: #99304b; background: #fbe1e8; }
 .profile-avatar { width: 2.25rem; height: 2.25rem; font-size: .82rem; }
 .app-main { margin-left: var(--sidebar-width); min-width: 0; }
 .topbar { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: 0 clamp(1.5rem, 3vw, 3rem); min-height: 4.15rem; border-bottom: 1px solid var(--line); background: #fff; }

@@ -1,12 +1,21 @@
 export type Stage = 'new' | 'contacted' | 'scheduled' | 'proposal' | 'won' | 'lost';
-export type SalesUserId = 'jhon' | 'pelos' | 'alejandra';
-export type CrmUser = { id: SalesUserId; name: string; role: 'manager' | 'seller' };
+// Users live in the database (besto_users). The id is the lowercase login name.
+export type SalesUserId = string;
+export type UserRole = 'manager' | 'seller';
+export type CrmUser = { id: SalesUserId; name: string; role: UserRole };
 
-export const SALES_USERS: CrmUser[] = [
-  { id: 'jhon', name: 'Jhon', role: 'manager' },
-  { id: 'pelos', name: 'Pelos', role: 'seller' },
-  { id: 'alejandra', name: 'Alejandra', role: 'seller' },
-];
+// Stable colour slot for an avatar, derived from the id so no CSS is keyed by a person.
+export const AVATAR_SLOTS = 6;
+export function avatarSlot(id: string) {
+  let hash = 0;
+  for (const char of id) hash = (hash * 31 + char.codePointAt(0)!) >>> 0;
+  return hash % AVATAR_SLOTS;
+}
+// Display name for an id; an id with no active user (for example a former employee in
+// the history) is shown as it is.
+export function userLabel(users: CrmUser[], id: string | undefined) {
+  return users.find((user) => user.id === id)?.name ?? id ?? '';
+}
 
 export const STAGES: { id: Stage; label: string; color: string; description: string }[] = [
   { id: 'new', label: 'Nuevo', color: 'slate', description: 'Prospectos por contactar' },

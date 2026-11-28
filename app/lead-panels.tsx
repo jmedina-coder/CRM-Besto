@@ -30,13 +30,13 @@ import {
   type LeadInput,
   type SalesUserId,
   type Stage,
-  SALES_USERS,
   SOURCES,
   STAGES,
   formatDate,
   formatDay,
   formatMoney,
   initials,
+  userLabel,
 } from "./model";
 import "./lead-panels.css";
 
@@ -158,10 +158,12 @@ const importCount = new Intl.NumberFormat("es-CO");
 
 export function LeadImportPanel({
   currentUser,
+  users,
   onClose,
   onUpload,
 }: {
   currentUser: CrmUser;
+  users: CrmUser[];
   onClose: () => void;
   onUpload: (file: File, assignee: SalesUserId, confirm: boolean) => Promise<LeadImportReport>;
 }) {
@@ -209,7 +211,7 @@ export function LeadImportPanel({
                   setReport(null);
                   setError("");
                 }}>
-                  {SALES_USERS.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
+                  {users.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
                 </SelectField>
                 <small>La columna Responsable tiene prioridad cuando indica un usuario del CRM.</small>
               </label>
@@ -220,7 +222,7 @@ export function LeadImportPanel({
             <ul>{report.sheets.map((sheet) => <li key={sheet.name}><span>{sheet.name}</span><strong>{importCount.format(sheet.rows)}</strong></li>)}</ul>
             {completed
               ? <p>{importCount.format(report.skipped ?? 0)} registros ya existían o estaban repetidos en el archivo.</p>
-              : <p>{SALES_USERS.filter(({ id }) => report.assigned[id]).map(({ id, name }) => `${name} · ${importCount.format(report.assigned[id])}`).join(" · ")}</p>}
+              : <p>{Object.entries(report.assigned).filter(([, count]) => count > 0).map(([id, count]) => `${userLabel(users, id)} · ${importCount.format(count)}`).join(" · ")}</p>}
             {report.namesCompleted > 0 && <p>{importCount.format(report.namesCompleted)} registros sin nombre usan el establecimiento o un identificador como nombre de ficha.</p>}
             {report.unverifiedEmails > 0 && <p>{importCount.format(report.unverifiedEmails)} correos con formato inválido se conservan en los datos de importación.</p>}
             {report.ignoredSheets.length > 0 && <p>Hojas sin columnas de contactos fuera de la importación. {report.ignoredSheets.join(", ")}.</p>}
@@ -279,6 +281,7 @@ export function LeadEditor({
   lead,
   initialStage = "new",
   currentUser,
+  users,
   focus,
   onClose,
   onSave,
@@ -286,6 +289,7 @@ export function LeadEditor({
   lead?: Lead;
   initialStage?: Stage;
   currentUser: CrmUser;
+  users: CrmUser[];
   focus?: "followup";
   onClose: () => void;
   onSave: (input: LeadInput) => Promise<void>;
@@ -297,6 +301,10 @@ export function LeadEditor({
   const [pendingSale, setPendingSale] = useState<LeadInput | null>(null);
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
+  // A lead assigned to someone who is no longer an active user has no valid default: the
+  // manager must pick a responsible user before saving.
+  const currentAssignee = lead?.assignee ?? currentUser.id;
+  const assigneeDefault = users.some((user) => user.id === currentAssignee) ? currentAssignee : "";
   const saveButton = useRef<HTMLButtonElement>(null);
   const restoreSaveFocus = useRef(false);
   const tagErrorId = useId();
@@ -465,8 +473,9 @@ export function LeadEditor({
               <label>
                 <span>Responsable</span>
                 {currentUser.role === "manager" ? (
-                  <SelectField name="assignee" defaultValue={lead?.assignee ?? currentUser.id}>
-                    {SALES_USERS.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
+                  <SelectField name="assignee" required defaultValue={assigneeDefault}>
+                    {!assigneeDefault && <option value="" disabled>Elige un responsable</option>}
+                    {users.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}
                   </SelectField>
                 ) : (
                   <input value={currentUser.name} readOnly className="lead-panel-static-field" />
@@ -555,10 +564,11 @@ export function LeadEditor({
   );
 }
 
-function ActivityEntry({ activity }: { activity: Activity }) {
+function ActivityEntry({ activity, users }: { activity: Activity; users: CrmUser[] }) {
   const definition = timelineOptions[activity.kind];
   const Icon = definition.icon;
-  const author = SALES_USERS.find(({ id }) => id === activity.author)?.name;
+  // An author with no active user (a former employee) is shown as the raw id.
+  const author = activity.author && userLabel(users, activity.author);
 
   return (
     <li className="lead-panel-event">
@@ -581,6 +591,7 @@ function ActivityEntry({ activity }: { activity: Activity }) {
 export function LeadDrawer({
   lead,
   currentUser,
+  users,
   statusMessage,
   onClose,
   onEdit,
@@ -590,6 +601,7 @@ export function LeadDrawer({
 }: {
   lead: Lead;
   currentUser: CrmUser;
+  users: CrmUser[];
   statusMessage?: string;
   onClose: () => void;
   onEdit: (focus?: "followup") => void;
@@ -616,7 +628,7 @@ export function LeadDrawer({
   const stage = STAGES.find(({ id }) => id === lead.stage);
   const assignee = lead.assignee === currentUser.id
     ? currentUser.name
-    : SALES_USERS.find(({ id }) => id === lead.assignee)?.name;
+    : userLabel(users, lead.assignee);
   const identity = [lead.company !== lead.name ? lead.company : "", lead.role].filter(Boolean).join(" · ");
   const phone = whatsappNumber(lead.phone);
   const messages = kind === "whatsapp" || kind === "email";
@@ -824,7 +836,7 @@ export function LeadDrawer({
           </form>
           {sortedActivities.length ? (
             <ol className="lead-panel-timeline">
-              {sortedActivities.map((activity) => <ActivityEntry key={activity.id} activity={activity} />)}
+              {sortedActivities.map((activity) => <ActivityEntry key={activity.id} activity={activity} users={users} />)}
             </ol>
           ) : (
             <p className="lead-panel-empty">Todavía no hay actividad registrada.</p>

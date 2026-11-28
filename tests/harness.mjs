@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { randomBytes, scryptSync } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -9,10 +9,37 @@ import { fileURLToPath } from "node:url";
 
 const project = fileURLToPath(new URL("..", import.meta.url));
 
-function makePassword(password) {
-  const salt = randomBytes(16);
-  const key = scryptSync(password, salt, 32);
-  return `scrypt:${salt.toString("hex")}:${key.toString("hex")}`;
+// Profiles every test app starts with. They are written to the database through the
+// maintenance script, exactly like a real deployment creates its users.
+export const seedUsers = [
+  { id: "jhon", name: "Jhon", role: "manager" },
+  { id: "pelos", name: "Pelos", role: "seller" },
+  { id: "alejandra", name: "Alejandra", role: "seller" },
+];
+
+// Creates or updates a user in the SQLite file at databasePath by running
+// scripts/set-user.ts. The password goes through stdin, never through argv.
+export function setUser(databasePath, { id, name, role, active, password }) {
+  const args = ["--experimental-strip-types", join(project, "scripts/set-user.ts"), "--id", id];
+  if (name !== undefined) args.push("--name", name);
+  if (role !== undefined) args.push("--role", role);
+  if (active !== undefined) args.push("--active", String(active));
+  if (password !== undefined) args.push("--password-stdin");
+  const environment = {
+    ...process.env,
+    CRM_DB_PATH: databasePath,
+    DATABASE_URL: "",
+    POSTGRES_URL: "",
+    NODE_NO_WARNINGS: "1",
+  };
+  delete environment.VERCEL;
+  delete environment.VERCEL_ENV;
+  const result = spawnSync(process.execPath, args, {
+    cwd: project, env: environment, input: password ?? "", encoding: "utf8", timeout: 60_000,
+  });
+  if (result.status !== 0) {
+    throw new Error(`scripts/set-user.ts failed (${result.status}): ${result.stderr || result.error}`);
+  }
 }
 
 async function availablePort() {
@@ -31,11 +58,8 @@ async function availablePort() {
 export async function createApp(extraEnvironment = {}) {
   await mkdir(join(project, ".data"), { recursive: true });
   const directory = await mkdtemp(join(project, ".data", "harness-"));
-  const passwords = {
-    jhon: randomBytes(18).toString("hex"),
-    pelos: randomBytes(18).toString("hex"),
-    alejandra: randomBytes(18).toString("hex"),
-  };
+  const passwords = Object.fromEntries(seedUsers.map(({ id }) => [id, randomBytes(18).toString("hex")]));
+  const databasePath = join(directory, "test.sqlite");
   const port = await availablePort();
   const origin = `http://127.0.0.1:${port}`;
   let child;
@@ -84,10 +108,7 @@ export async function createApp(extraEnvironment = {}) {
   async function start() {
     const environment = {
       ...process.env,
-      CRM_DB_PATH: join(directory, "test.sqlite"),
-      CRM_JHON_PASSWORD_HASH: makePassword(passwords.jhon),
-      CRM_PELOS_PASSWORD_HASH: makePassword(passwords.pelos),
-      CRM_ALEJANDRA_PASSWORD_HASH: makePassword(passwords.alejandra),
+      CRM_DB_PATH: databasePath,
       CRM_SESSION_SECRET: randomBytes(32).toString("hex"),
       CRM_TRUST_PROXY: "1",
       DATABASE_URL: "",
@@ -132,6 +153,15 @@ export async function createApp(extraEnvironment = {}) {
     await rm(directory, { force: true, recursive: true, maxRetries: 10, retryDelay: 300 });
   }
 
-  await start();
-  return { origin, passwords, request, login, start, stop, cleanup };
+  try {
+    for (const user of seedUsers) setUser(databasePath, { ...user, password: passwords[user.id] });
+    await start();
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+  return {
+    origin, passwords, request, login, start, stop, cleanup,
+    setUser: (user) => setUser(databasePath, user),
+  };
 }

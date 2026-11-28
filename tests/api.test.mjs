@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes, randomUUID, scryptSync } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -8,14 +8,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { seedUsers, setUser } from "./harness.mjs";
 
 const project = fileURLToPath(new URL("..", import.meta.url));
-
-function makePassword(password) {
-  const salt = randomBytes(16);
-  const key = scryptSync(password, salt, 32);
-  return `scrypt:${salt.toString("hex")}:${key.toString("hex")}`;
-}
 
 async function availablePort() {
   const listener = createServer();
@@ -76,9 +71,6 @@ test("roles, contact history, and login limits persist across sessions and proce
     const environment = {
       ...process.env,
       CRM_DB_PATH: join(directory, "test.sqlite"),
-      CRM_JHON_PASSWORD_HASH: makePassword(jhonPassword),
-      CRM_PELOS_PASSWORD_HASH: makePassword(pelosPassword),
-      CRM_ALEJANDRA_PASSWORD_HASH: makePassword(alejandraPassword),
       CRM_SESSION_SECRET: secret,
       DATABASE_URL: "",
       POSTGRES_URL: "",
@@ -116,6 +108,9 @@ test("roles, contact history, and login limits persist across sessions and proce
       cp(join(project, "app/api"), join(directory, "app/api"), { recursive: true }),
       cp(join(project, "server"), join(directory, "server"), { recursive: true }),
     ]);
+    // Users live in the database: seed them through the maintenance script before starting.
+    const passwords = { jhon: jhonPassword, pelos: pelosPassword, alejandra: alejandraPassword };
+    for (const user of seedUsers) setUser(join(directory, "test.sqlite"), { ...user, password: passwords[user.id] });
     await start();
     assert.equal((await request("/api/leads")).status, 401);
     assert.equal((await request("/api/session", {
@@ -343,6 +338,7 @@ test("roles, contact history, and login limits persist across sessions and proce
     assert.deepEqual((await request(leadUrl, { cookie: newManager })).data.lead, won);
   } finally {
     await stop();
-    await rm(directory, { force: true, recursive: true });
+    // On Windows the dev server's worker can hold the SQLite files for a moment after exit.
+    await rm(directory, { force: true, recursive: true, maxRetries: 10, retryDelay: 300 });
   }
 });

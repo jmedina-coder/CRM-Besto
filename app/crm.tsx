@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { DragEvent, FormEvent, ReactNode } from 'react';
 import {
   AlignLeft, ArrowDownRight, ArrowUpRight, BriefcaseBusiness, CalendarDays, CalendarClock, Check,
@@ -9,7 +9,7 @@ import {
   Upload, Wallet, X,
 } from 'lucide-react';
 import type { ActivityInput, CrmUser, Lead, LeadImportReport, LeadInput, SalesUserId, Stage } from './model';
-import { bogotaDay, formatDate, formatDay, formatMoney, initials, SALES_USERS, STAGES } from './model';
+import { avatarSlot, bogotaDay, formatDate, formatDay, formatMoney, initials, STAGES, userLabel } from './model';
 import { LeadDrawer, LeadEditor, LeadImportPanel } from './lead-panels';
 
 const NAV = [
@@ -31,7 +31,9 @@ const isOpen = (lead: Lead) => lead.stage !== 'won' && lead.stage !== 'lost';
 const normalize = (value: string) => value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
 const tagKey = (value: string) => `tag:${value.toLocaleLowerCase('es-CO')}`;
 const messageOf = (error: unknown) => error instanceof Error ? error.message : 'Ocurrió un error. Inténtalo de nuevo.';
-const userName = (id: SalesUserId) => SALES_USERS.find((user) => user.id === id)?.name ?? 'Sin encargado';
+// Active users, loaded from the server after sign-in. An id with no active user (for
+// example a former employee) is displayed as the raw id.
+const UsersContext = createContext<CrmUser[]>([]);
 const contactCount = new Intl.NumberFormat('es-CO');
 
 class RequestError extends Error {
@@ -106,7 +108,8 @@ function Login({ onLogin, initialError }: { onLogin: (user: CrmUser) => void; in
 }
 
 function Owner({ assignee }: { assignee: SalesUserId }) {
-  return <span className="owner"><span className={`avatar ${assignee}`} aria-hidden="true">{initials(userName(assignee))}</span>{userName(assignee)}</span>;
+  const name = userLabel(useContext(UsersContext), assignee) || 'Sin encargado';
+  return <span className="owner"><span className={`avatar slot-${avatarSlot(assignee)}`} aria-hidden="true">{initials(name)}</span>{name}</span>;
 }
 
 function Badge({ stage }: { stage: Stage }) {
@@ -193,6 +196,7 @@ function Agenda({ leads, open, filtered }: { leads: Lead[]; open: (lead: Lead) =
 export function Crm() {
   const [user, setUser] = useState<CrmUser | null | undefined>(undefined);
   const [authError, setAuthError] = useState('');
+  const [users, setUsers] = useState<CrmUser[]>([]);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [loadState, setLoadState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [loadError, setLoadError] = useState('');
@@ -228,6 +232,7 @@ export function Crm() {
     sessionRevision.current++;
     lastPost.current = null;
     setUser(null);
+    setUsers([]);
     setLeads([]);
     setLoadState('idle');
     setLoadError('');
@@ -282,13 +287,26 @@ export function Crm() {
     }
   }, [clearSession]);
 
+  const loadUsers = useCallback(async () => {
+    try {
+      const { users } = await request<{ users: CrmUser[] }>('/api/users');
+      setUsers(users);
+    } catch {
+      // Names fall back to the raw id; an expired session is detected by loadLeads.
+    }
+  }, []);
+
   useEffect(() => {
     if (!user) return;
+    void loadUsers();
     void loadLeads();
-    const onFocus = () => void loadLeads(true);
+    const onFocus = () => {
+      void loadUsers();
+      void loadLeads(true);
+    };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [loadLeads, user]);
+  }, [loadLeads, loadUsers, user]);
 
   useEffect(() => {
     function focusSearch(event: KeyboardEvent) {
@@ -465,12 +483,12 @@ export function Crm() {
     { icon: UsersRound, tone: 'green', label: 'Clientes', value: customers.length, detail: 'Ventas confirmadas' },
   ];
 
-  return <div className="app-shell">
+  return <UsersContext.Provider value={users}><div className="app-shell">
     {mobileMenu && <button className="mobile-scrim" aria-label="Cerrar navegación" onClick={() => setMobileMenu(false)} />}
     <aside className={`sidebar${mobileMenu ? ' sidebar-open' : ''}`}>
       <Brand />
       <nav aria-label="Principal"><p>ESPACIO COMERCIAL</p>{NAV.map(({ id, label, icon: Icon }) => <button key={id} onClick={() => changeView(id)} aria-current={view === id ? 'page' : undefined}><Icon size={19} /><span>{label}</span>{view === id && <span className="nav-indicator" aria-hidden="true" />}</button>)}</nav>
-      <div className="sidebar-footer"><div className={`avatar profile-avatar ${user.id}`} aria-hidden="true">{initials(user.name)}</div><span><strong>{user.name}</strong><small>{user.role === 'manager' ? 'Encargado de ventas' : 'Ventas'}</small></span><button className="icon-button" aria-label="Cerrar sesión" title="Cerrar sesión" onClick={signOut} disabled={signingOut}><LogOut size={18} /></button></div>
+      <div className="sidebar-footer"><div className={`avatar profile-avatar slot-${avatarSlot(user.id)}`} aria-hidden="true">{initials(user.name)}</div><span><strong>{user.name}</strong><small>{user.role === 'manager' ? 'Encargado de ventas' : 'Ventas'}</small></span><button className="icon-button" aria-label="Cerrar sesión" title="Cerrar sesión" onClick={signOut} disabled={signingOut}><LogOut size={18} /></button></div>
     </aside>
     <div className="app-main">
       <header className="topbar"><button className="icon-button menu-toggle" onClick={() => setMobileMenu(!mobileMenu)} aria-label="Abrir navegación" aria-expanded={mobileMenu}><Menu size={22} /></button><div className="breadcrumb"><span>Comercial</span><ChevronRight size={15} /><strong>{label}</strong></div><span className="topbar-context"><span />{user.role === 'manager' ? 'Vista de equipo' : 'Mis leads'}</span></header>
@@ -487,7 +505,7 @@ export function Crm() {
           <div className="toolbar">
             <label className="search-field"><Search size={18} /><span className="sr-only">Buscar contactos</span><input ref={search} type="search" placeholder="Buscar contacto o negocio…" value={query} onChange={(event) => setQuery(event.target.value)} />{!query && <kbd>Ctrl K</kbd>}</label>
             <div className="filters">
-              {user.role === 'manager' && <label className="filter-select"><UsersRound size={16} /><span className="sr-only">Encargado</span><select value={owner} onChange={(event) => { setOwner(event.target.value); setTag('all'); }}><option value="all">Todos los encargados</option>{SALES_USERS.map((person) => <option value={person.id} key={person.id}>{person.name}</option>)}</select><ChevronDown size={13} /></label>}
+              {user.role === 'manager' && <label className="filter-select"><UsersRound size={16} /><span className="sr-only">Encargado</span><select value={owner} onChange={(event) => { setOwner(event.target.value); setTag('all'); }}><option value="all">Todos los encargados</option>{users.map((person) => <option value={person.id} key={person.id}>{person.name}</option>)}</select><ChevronDown size={13} /></label>}
               <label className="filter-select"><Funnel size={16} /><span className="sr-only">Etiqueta</span><select value={activeTag} onChange={(event) => setTag(event.target.value)}><option value="all">Etiquetas</option>{tagOptions.map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select><ChevronDown size={13} /></label>
               {view === 'embudo' && <label className="filter-select"><CalendarClock size={16} /><span className="sr-only">Seguimiento</span><select value={followUp} onChange={(event) => setFollowUp(event.target.value as FollowUpFilter)}><option value="all">Todos los seguimientos</option><option value="missing-action">Sin próxima acción</option><option value="overdue">Seguimiento vencido</option></select><ChevronDown size={13} /></label>}
               {view === 'contactos' && <label className="filter-select"><AlignLeft size={16} /><span className="sr-only">Etapa</span><select value={stageFilter} onChange={(event) => setStageFilter(event.target.value)}><option value="all">Todas las etapas</option>{STAGES.map(({ id, label }) => <option value={id} key={id}>{label}</option>)}</select><ChevronDown size={13} /></label>}
@@ -511,15 +529,15 @@ export function Crm() {
         {view === 'embudo' && <div className="board-note"><span><ArrowDownRight size={17} />Arrastra una tarjeta o abre su ficha para cambiar de etapa.</span><button onClick={() => changeView('clientes')}>Ver clientes <ArrowUpRight size={15} /></button></div>}
       </main>
     </div>
-    {selected && !editor && <LeadDrawer key={selected.id} currentUser={user} lead={selected}
+    {selected && !editor && <LeadDrawer key={selected.id} currentUser={user} users={users} lead={selected}
       statusMessage={notice?.kind === 'success' ? notice.text : undefined}
       onClose={() => { setDrawer(null); setNotice(null); }}
       onEdit={(focus) => { setNotice(null); setEditor({ lead: selected, focus }); }}
       onViewClients={() => changeView('clientes')}
       onStage={(stage) => moveLead(selected, stage)}
       onActivity={async (input: ActivityInput) => { await mutateLead(`/api/leads/${selected.id}/activities`, 'POST', input); }} />}
-    {editor && !editorUnavailable && <LeadEditor {...editor} currentUser={user} onClose={() => setEditor(null)} onSave={saveLead} />}
-    {importOpen && user.role === 'manager' && <LeadImportPanel currentUser={user} onClose={() => setImportOpen(false)} onUpload={uploadLeads} />}
+    {editor && !editorUnavailable && <LeadEditor {...editor} currentUser={user} users={users} onClose={() => setEditor(null)} onSave={saveLead} />}
+    {importOpen && user.role === 'manager' && <LeadImportPanel currentUser={user} users={users} onClose={() => setImportOpen(false)} onUpload={uploadLeads} />}
     {notice && !selected && !editor && <div className={`toast toast-${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'}>{notice.kind === 'success' ? <Check size={18} /> : <CircleAlert size={18} />}<span>{notice.text}</span><button className="icon-button" type="button" onClick={() => setNotice(null)} aria-label="Cerrar aviso"><X size={16} /></button></div>}
-  </div>;
+  </div></UsersContext.Provider>;
 }

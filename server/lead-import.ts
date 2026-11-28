@@ -1,9 +1,9 @@
 import { parse } from "csv-parse/sync";
 import readExcelFile, { type SheetData } from "read-excel-file/node";
 import { fromBufferPromise } from "yauzl";
-import { SALES_USERS, type CrmUser, type LeadImportReport, type SalesUserId } from "../app/model";
+import type { CrmUser, LeadImportReport, SalesUserId } from "../app/model";
 import { RequestError } from "./http";
-import { importedLead } from "./leads";
+import { activeUsers, importedLead } from "./leads";
 import { getStore, type StoredLead } from "./store";
 
 const maxExpandedBytes = 24 * 1024 * 1024;
@@ -88,13 +88,21 @@ export async function importContacts(bytes: Buffer, format: "xlsx" | "csv", acto
     throw new RequestError(400, "No se pudo leer el archivo. Revisa que sea un Excel .xlsx o un CSV UTF-8 válido.");
   }
 
+  const people = await activeUsers();
+  if (!people.some((person) => person.id === defaultAssignee)) {
+    throw new RequestError(400, "Elige un responsable válido.");
+  }
   const report: LeadImportReport = {
     rows: 0, sheets: [], ignoredSheets: [], namesCompleted: 0, unverifiedEmails: 0,
-    assigned: { jhon: 0, pelos: 0, alejandra: 0 },
+    assigned: Object.fromEntries(people.map((person) => [person.id, 0])),
   };
   const leads: StoredLead[] = [];
   const now = new Date().toISOString();
-  const users = new Map(SALES_USERS.flatMap((user) => [[key(user.name), user.id], [key(user.id), user.id]]));
+  // Ids go last so an id always wins over somebody else's identical display name.
+  const users = new Map([
+    ...people.map((person) => [key(person.name), person.id] as const),
+    ...people.map((person) => [key(person.id), person.id] as const),
+  ]);
   for (const sheet of sheets) {
     const first = header(sheet.data);
     if (!first) {
@@ -128,7 +136,7 @@ export async function importContacts(bytes: Buffer, format: "xlsx" | "csv", acto
         const name = person || company || `Contacto ${code || phone || email}`;
         const lead = importedLead({ name, company, phone, email, assignee }, {
           code, sheet: sheet.name, activity, ...(!person ? { fallbackName: true } : {}),
-        }, actor, now);
+        }, actor, now, people);
         leads.push(lead);
         rows++;
         report.assigned[assignee]++;

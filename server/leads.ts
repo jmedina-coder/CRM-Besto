@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  SALES_USERS,
   STAGES,
   type Activity,
   type ActivityInput,
@@ -14,7 +13,6 @@ import { RequestError } from "./http";
 import { getStore, type StoredLead } from "./store";
 
 const stageNames = new Map(STAGES.map((stage) => [stage.id, stage.label]));
-const salesNames = new Map(SALES_USERS.map((user) => [user.id, user.name]));
 
 const contactFields = {
   name: { label: "Nombre", max: 254 },
@@ -101,7 +99,12 @@ function readTags(value: unknown) {
   return [...tags.values()];
 }
 
-function readInput(body: Record<string, unknown>, user: CrmUser, creating = false) {
+// Active users, from the database. They are the only valid assignees.
+export async function activeUsers() {
+  return (await getStore()).listUsers();
+}
+
+function readInput(body: Record<string, unknown>, user: CrmUser, users: CrmUser[], creating = false) {
   const fields: Partial<LeadInput> = {};
   for (const field of textFields) {
     if (!Object.hasOwn(body, field)) continue;
@@ -124,7 +127,7 @@ function readInput(body: Record<string, unknown>, user: CrmUser, creating = fals
   }
 
   if (Object.hasOwn(body, "assignee")) {
-    const assignee = SALES_USERS.find((seller) => seller.id === body.assignee);
+    const assignee = users.find((seller) => seller.id === body.assignee);
     if (!assignee) throw new RequestError(400, "Elige un responsable válido.");
     if (user.role !== "manager" && assignee.id !== user.id) {
       throw new RequestError(403, "Tu cuenta solo puede gestionar sus propios contactos.");
@@ -161,10 +164,18 @@ function stageActivity(previous: Lead, stage: Stage, author: SalesUserId, now: s
   };
 }
 
-function editActivity(lead: Lead, fields: Partial<LeadInput>, changed: Array<keyof LeadInput>, author: SalesUserId, now: string): Activity | null {
+function editActivity(
+  lead: Lead,
+  fields: Partial<LeadInput>,
+  changed: Array<keyof LeadInput>,
+  author: SalesUserId,
+  now: string,
+  users: CrmUser[],
+): Activity | null {
   const details = [];
   if (fields.assignee && changed.includes("assignee")) {
-    details.push(`Responsable: ${salesNames.get(lead.assignee) ?? lead.assignee} → ${salesNames.get(fields.assignee)}.`);
+    const name = (id: string) => users.find((candidate) => candidate.id === id)?.name ?? id;
+    details.push(`Responsable: ${name(lead.assignee)} → ${name(fields.assignee)}.`);
   }
   const editedFields = changed.map((field) => fieldLabels[field]).filter(Boolean);
   if (editedFields.length) details.push(`Campos editados: ${editedFields.join(", ")}.`);
@@ -199,8 +210,8 @@ export async function getLead(id: string, user: CrmUser) {
   return publicLead(lead);
 }
 
-function readLeadDraft(body: Record<string, unknown>, user: CrmUser): LeadInput {
-  const fields = readInput(body, user, true);
+function readLeadDraft(body: Record<string, unknown>, user: CrmUser, users: CrmUser[]): LeadInput {
+  const fields = readInput(body, user, users, true);
   return {
     ...defaultLead,
     ...fields,
@@ -232,6 +243,7 @@ export function importedLead(
   details: NonNullable<Lead["imported"]>,
   user: CrmUser,
   now: string,
+  users: CrmUser[],
 ) {
   const email = draft.email && !emailPattern.test(draft.email) ? { unverifiedEmail: draft.email } : {};
   const input = readLeadDraft({
@@ -239,7 +251,7 @@ export function importedLead(
     ...("unverifiedEmail" in email ? { email: "" } : {}),
     source: "Importación de contactos",
     tags: [details.sheet],
-  }, user);
+  }, user, users);
   const hash = createHash("sha256").update(JSON.stringify([
     details.code, draft.name, draft.company, draft.phone, draft.email, details.activity,
   ])).digest("hex");
@@ -248,7 +260,7 @@ export function importedLead(
 }
 
 export async function createLead(body: Record<string, unknown>, user: CrmUser, key?: string) {
-  const input = readLeadDraft(body, user);
+  const input = readLeadDraft(body, user, await activeUsers());
   const lead: StoredLead = newLead(input, user, key ?? randomUUID(), new Date().toISOString());
   if (key) lead.creationFingerprint = createHash("sha256").update(JSON.stringify(input)).digest("hex");
 
@@ -296,7 +308,8 @@ async function applyUpdate(
 }
 
 export async function updateLead(id: string, body: Record<string, unknown>, user: CrmUser) {
-  const fields = readInput(body, user);
+  const users = await activeUsers();
+  const fields = readInput(body, user, users);
   if (Object.keys(fields).length === 0) throw new RequestError(400, "Indica qué datos deseas actualizar.");
 
   return applyUpdate(id, user, readRevision(body), (lead) => {
@@ -307,7 +320,7 @@ export async function updateLead(id: string, body: Record<string, unknown>, user
     if (!changed.length) return lead;
 
     const now = new Date().toISOString();
-    const edits = editActivity(lead, fields, changed, user.id, now);
+    const edits = editActivity(lead, fields, changed, user.id, now, users);
     return {
       ...lead,
       ...fields,
