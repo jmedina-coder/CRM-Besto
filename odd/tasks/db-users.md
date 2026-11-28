@@ -19,10 +19,10 @@ Branch `feat/db-users`. Engram mirror (topic `odd/db-users/tasks`): pending, Eng
 
 | ID | Specs | Route / surface | Commit |
 | --- | --- | --- | --- |
-| T1 | S1, S2, S3, S4, S5, S6, S7 | Delegated writer: `server/store.ts`, `server/session.ts`, `server/leads.ts`, `server/lead-import.ts`, `app/model.ts`, `app/api/**`, `app/crm.tsx`, `app/lead-panels.tsx`, `app/globals.css`, `scripts/**`, `supabase/migrations/<new>_besto_users.sql`, `tests/**`, `README.md`, `.env.example` | pending |
+| T1 | S1, S2, S3, S4, S5, S6, S7 | Delegated writer: `server/store.ts`, `server/session.ts`, `server/leads.ts`, `server/lead-import.ts`, `app/model.ts`, `app/api/**`, `app/crm.tsx`, `app/lead-panels.tsx`, `app/globals.css`, `scripts/**`, `supabase/migrations/<new>_besto_users.sql`, `tests/**`, `README.md`, `.env.example` | a1e8e48 |
 | T2 | S8 | Parent: generate passwords, seed Supabase `besto_users` with `scripts/set-user.ts` | done (data, see L9) |
 | T3 | S9 | Parent: import the 14 leads into Supabase `besto_leads`, assignee `alejandra`→`aleja`, `jhon`→`liz`; activity authors `alejandra`→`aleja`, `jhon` kept as history | done (data, see L10) |
-| T4 | S2, S8 | Parent: deploy; remove `CRM_*_PASSWORD_HASH` from both Vercel projects; verify login | pending |
+| T4 | S2, S8 | Parent: deploy; remove `CRM_*_PASSWORD_HASH` from both Vercel projects; verify login | done (main bca6163, see L13) |
 
 ## Log
 
@@ -37,4 +37,5 @@ Branch `feat/db-users`. Engram mirror (topic `odd/db-users/tasks`): pending, Eng
 - **L9** T2: seeded liz (manager), pelos, aleja and stiven (seller) in Supabase over verified TLS. First run stored a UTF-8 BOM from Windows PowerShell's pipe inside the hash; fixed by stripping a leading BOM in `scripts/set-user.ts` and resetting all four passwords. Supabase check: RLS on all `besto_*` tables, no anon/authenticated grants.
 - **L10** T3: imported 14 leads via `store.insertMany` (14 inserted, 0 conflicts). Supabase now has aleja 12, liz 2, pelos 5 (pelos' leads were added in production meanwhile). Local E2E against Supabase: liz manager sees 19, pelos 5, aleja 12, stiven 0; `/api/users` returns no hashes; old password `pelos/789045` gets 401.
 - **L11** Test infra: the `tests/api.test.mjs` cleanup failed with `EBUSY` on the SQLite WAL on Windows, which masked the real result. Added rm `maxRetries`; the test passes.
+- **L13** T4: set `DATABASE_CA_CERT` (Supabase Root 2021 CA) in both Vercel projects, fast-forwarded `main` to `feat/db-users` (bca6163; it also ships `security/hardening` and `feat/data-model`) and pushed. Both deploys succeeded. Production check on crmbesto and crm-besto: liz 200 manager / 19 leads, pelos 200 / 5, aleja 200 / 12, stiven 200 / 0; old credentials jhon, pelos and alejandra get 401. `CRM_*_PASSWORD_HASH` values were blanked in Vercel ("removed"), because the MCP has no delete operation. Still open: `.env.example` (unreadable in this session) may still list them.
 - **L12** Security stopgap in production: `CRM_JHON_PASSWORD_HASH` set to an invalid value in both Vercel projects and redeployed; `jhon` login returns 503 on both.
